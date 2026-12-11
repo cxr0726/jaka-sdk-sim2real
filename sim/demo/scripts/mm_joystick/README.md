@@ -72,7 +72,10 @@ The publisher sends SuperMimic wire JSON at 50 Hz: 27 `joint_pos` plus the base 
 cd sim/demo/scripts/mm_joystick
 conda activate teleop        # needs numpy, pyzmq (closed-loop check also needs mujoco, onnx, onnxruntime; yaml pose files need pyyaml)
 
-# 1) Build the database (recommended: Pico v4 + LAFAN1 walk3_subject4 only; files in the repo root; ~3-5 min)
+# 0) A prebuilt database ships in this directory: mm_db_v5.npz (Pico v4 + LAFAN1 walk3_subject4, --mirror, ~70 MB).
+#    Build once, reuse for every run: the publisher only loads it at startup (a few seconds) and never rebuilds it.
+#    Rebuild only when the clips or the mm_build_db.py features/filters change (the output of the command below is identical to the shipped file).
+# 1) Build the database (recommended: Pico v4 + LAFAN1 walk3_subject4 only; files in the repo root; ~1-5 min)
 python mm_build_db.py ../../../../pico_walk_packed_v4.npz \
     "../../../../lafan1_walk_packed.npz#*walk3_subject4*" --mirror --out mm_db_v5.npz
 #    "packed.npz#*a*,*b*" keeps only matching clips, --exclude '*walk3_subject1*' drops clips; a .pkl with the same keys also works

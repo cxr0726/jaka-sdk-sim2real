@@ -58,7 +58,10 @@
 cd sim/demo/scripts/mm_joystick
 conda activate teleop        # 需要 numpy、pyzmq（闭环自检还需 mujoco、onnx、onnxruntime；yaml 姿态文件需 pyyaml）
 
-# 1) 构建数据库（推荐：Pico v4 + 仅 LAFAN1 walk3_subject4，文件在仓库根目录，约 3–5 分钟）
+# 0) 本目录已附带预构建数据库 mm_db_v5.npz（Pico v4 + LAFAN1 walk3_subject4，--mirror，约 70 MB）。
+#    只需构建一次即可反复使用：发布器仅在启动时加载（几秒），不会重新构建。
+#    只有更换动作数据或修改 mm_build_db.py 的特征/过滤逻辑时才需要重建（下面命令的输出与附带文件完全一致）。
+# 1) 构建数据库（推荐：Pico v4 + 仅 LAFAN1 walk3_subject4，文件在仓库根目录，约 1–5 分钟）
 python mm_build_db.py ../../../../pico_walk_packed_v4.npz \
     "../../../../lafan1_walk_packed.npz#*walk3_subject4*" --mirror --out mm_db_v5.npz
 #    "packed.npz#*a*,*b*" 只保留名字匹配的 clip，--exclude '*walk3_subject1*' 剔除 clip；同样键名的 .pkl 也可读取
