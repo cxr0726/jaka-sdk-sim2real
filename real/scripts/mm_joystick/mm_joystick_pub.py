@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Publish 50 Hz SuperMimic references from the robot's ROS 2 /joy topic.
 
-The default database and kinematic model live next to this script. Use
-./startup.sh --mm from the deployment directory for the controller's DDS setup.
+Run from this directory in a ROS 2 shell that receives the robot's Joy messages:
+
+    OPENBLAS_NUM_THREADS=1 python3 mm_joystick_pub.py --db mm_db_v5.npz --input ros2 --ros-topic /joy --axes 1 3 0 --deadzone 0.4
+
+The default database and kinematic model live next to this script.
+Add --check-joy to inspect commands without publishing any motion.
 To exercise the motion matcher without opening any sockets, run
 
     python3 mm_joystick_pub.py --offline --script "0,0,0,2;0.3,0,0,3;0,0,0,2"
@@ -167,6 +171,8 @@ class Ros2JoySource(AxesSource):
         self._node.create_subscription(Joy, topic, self._on_joy, qos)
         self._executor = SingleThreadedExecutor(context=self._context)
         self._executor.add_node(self._node)
+        print(f"[mm] ROS_DOMAIN_ID={self._context.get_domain_id()} "
+              f"RMW_IMPLEMENTATION={rclpy.get_rmw_implementation_identifier()}", flush=True)
         print(f"[mm] ROS 2 Joy {topic}: axes vx/vy/wz={list(axes)}, deadzone={deadzone:g}", flush=True)
 
     def _on_joy(self, msg) -> None:

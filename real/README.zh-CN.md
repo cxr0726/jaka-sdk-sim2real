@@ -7,8 +7,8 @@ SuperMimic 默认使用与仿真相同的 `ckpt_0320000_bones_official_ema_drv4_
 无需叠加参考角。实机增益和限位仍由实机 YAML 提供。
 旧模型的验证记录见 [Residual 160k 部署](docs/residual_160k_deployment.zh-CN.md)。
 
-机器人本机运行 Motion Matching 时，请一同上传新版 `startup.sh` 和
-[`scripts/mm_joystick/`](scripts/mm_joystick/README.md)。MM 订阅已有的 `/joy`，
+机器人本机运行 Motion Matching 时，直接用 Python 启动
+[`scripts/mm_joystick/`](scripts/mm_joystick/README.md) 中的发布器。MM 订阅已有的 `/joy`，
 以 50 Hz 向本机 `tcp://127.0.0.1:28701` 发布动作。若改用外部 Pico 等发布端，
 请停止本机 MM，将 `jakaminimimic_superzmq.zmq_connect` 改为外部发布端地址。
 
@@ -95,23 +95,29 @@ sudo systemctl restart jkkhan-ros2.service
 
 ### 第四步：启动 sdk_demo
 
-首次运行请先按 [MM 说明](scripts/mm_joystick/README.md) 安装依赖，确认新版脚本已上传。
-两个终端都在机器人上运行。在启动 C++ 前，先用 `./startup.sh --mm --check-joy`
-检查摇杆并按 Ctrl+C 结束检查。保持摇杆回中。
+首次运行请先按 [MM 说明](scripts/mm_joystick/README.md) 安装依赖。
+在机器人上打开两个终端。首次检查时，在下面的 Python 命令末尾加上
+`--check-joy`，核对方向后按 Ctrl+C 退出。将摇杆回中，再按以下命令正式运行。
 
 ```bash
-# 终端 1，启动 MM，等待 Joy online 和 50 Hz 发布提示
-cd ~/sdk_demo
-./startup.sh --mm
+# 终端 1，使用能收到 /joy 的 ROS 2 环境，等待 Joy online 和 50 Hz 发布提示
+cd ~/sdk_demo/scripts/mm_joystick
+source /opt/ros/humble/setup.bash
+OPENBLAS_NUM_THREADS=1 python3 mm_joystick_pub.py \
+    --db mm_db_v5.npz --input ros2 --ros-topic /joy \
+    --axes 1 3 0 --deadzone 0.4
+```
 
+```bash
 # 终端 2，启动实机 C++ 控制器
 cd ~/sdk_demo
 ./startup.sh
 ```
 
-两个进程都使用 CycloneDDS，默认 `ROS_DOMAIN_ID=0`。优先使用机器人系统的
+`startup.sh` 仅启动 C++ 控制器，默认 `ROS_DOMAIN_ID=0`。它优先使用机器人系统的
 `/opt/cyclonedds/cyclonedds_env.sh`，失败时回退到仅使用本机回环接口的
-`config/cyclonedds.xml`。离开 SuperMimic 后再停止 MM，断流时旧缓冲会保持末帧。
+`config/cyclonedds.xml`。MM 使用终端 1 自己的 ROS 域和 DDS 设置，请与手柄节点匹配。
+离开 SuperMimic 后再停止 MM，断流时旧缓冲会保持末帧。
 
 在确认关节反馈、EtherCAT 运行状态、IMU 数据、关节顺序、限位和急停行为均正确之前，
 请勿使能机器人。

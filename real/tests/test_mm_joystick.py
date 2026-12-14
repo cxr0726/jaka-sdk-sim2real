@@ -19,6 +19,18 @@ import mm_joystick_pub as mm
 
 
 class OnboardTest(unittest.TestCase):
+    def test_retired_launcher_cannot_start_controller(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copy2(REAL / "startup.sh", root)
+            stub = root / "KpiDeployReal"
+            stub.write_text("#!/bin/sh\ntouch controller_started\n")
+            stub.chmod(0o755)
+            result = subprocess.run(["bash", "startup.sh", "--mm", "--check-joy"],
+                                    cwd=root, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse((root / "controller_started").exists())
+
     def test_config(self):
         cfg = yaml.safe_load((REAL / "config/KpiConfig.yaml").read_text())["jakaminimimic_superzmq"]
         args = mm.build_argparser().parse_args([])
@@ -33,9 +45,12 @@ class OnboardTest(unittest.TestCase):
             self.assertAlmostEqual(float(db["fps"].item()) * cfg["dt_s"], 1.0)
 
     def test_joy_levels_and_timeout(self):
-        args = mm.build_argparser().parse_args([])
+        args = mm.build_argparser().parse_args([
+            "--db", "mm_db_v5.npz", "--input", "ros2", "--ros-topic", "/joy",
+            "--axes", "1", "3", "0", "--deadzone", "0.4",
+        ])
         src = mm.AxesSource([args.vx_levels, args.vy_levels, args.wz_levels],
-                            [1, 3, 0], args.axis_signs, float(np.float32(0.4)))
+                            args.axes, args.axis_signs, float(np.float32(args.deadzone)))
         for axes, target in [
             ([0.4, 0.4, 0, -0.4], [0, 0, 0]),
             ([-0.8, 0.401, 0, 0.5], [0.3, 0.3, -0.6]),

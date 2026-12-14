@@ -15,19 +15,20 @@ sudo apt update
 sudo apt install -y python3-numpy python3-zmq ros-humble-rclpy \
     ros-humble-sensor-msgs ros-humble-rmw-cyclonedds-cpp
 
-cd ~/sdk_demo
 source /opt/ros/humble/setup.bash
 /usr/bin/python3 -c 'import numpy, zmq, rclpy; from sensor_msgs.msg import Joy'
 ```
 
-先确认上传的是支持 `--mm` 的新版启动脚本。旧版会直接启动硬件控制程序。
 在控制器未运行时，先检查本地动作库，再检查手柄。以下两项检查均不发送 ZMQ 动作。
+如果 `python` 指向已安装上述依赖的系统 Python 3，也可将命令中的 `python3` 换为 `python`。
 
 ```bash
-cd ~/sdk_demo
-grep -q -- '--mm' startup.sh && ./startup.sh --mm --offline \
+cd ~/sdk_demo/scripts/mm_joystick
+source /opt/ros/humble/setup.bash
+OPENBLAS_NUM_THREADS=1 python3 mm_joystick_pub.py --db mm_db_v5.npz --offline \
     --script '0,0,0,2;0.3,0,0,3;0,0,0,2'
-grep -q -- '--mm' startup.sh && ./startup.sh --mm --check-joy
+OPENBLAS_NUM_THREADS=1 python3 mm_joystick_pub.py --input ros2 \
+    --ros-topic /joy --axes 1 3 0 --deadzone 0.4 --check-joy
 ```
 
 检查手柄时，依次拨动每个摇杆，核对终端里的 `vx, vy, wz`。松杆应全部归零。
@@ -38,17 +39,32 @@ grep -q -- '--mm' startup.sh && ./startup.sh --mm --check-joy
 
 ## 分别启动
 
-保持摇杆回中。两个进程使用相同的 ROS 域和 CycloneDDS 配置。
-`--mm` 只启动 Python 发布器，其他 MM 参数原样传给 Python。
+保持摇杆回中。在能收到机器人 `/joy` 的终端直接运行 Python。
+MM 沿用当前终端的 ROS 2 环境，启动时打印 ROS 域和 RMW 实现。
+`startup.sh` 仅用于 C++ 控制器。
 
 ```bash
 # 终端 1，保持运行，等待 Joy online 和 publishing on tcp://127.0.0.1:28701 at 50 Hz
-cd ~/sdk_demo
-./startup.sh --mm
+cd ~/sdk_demo/scripts/mm_joystick
+source /opt/ros/humble/setup.bash
+OPENBLAS_NUM_THREADS=1 python3 mm_joystick_pub.py \
+    --db mm_db_v5.npz --input ros2 --ros-topic /joy \
+    --axes 1 3 0 --deadzone 0.4
+```
 
+```bash
 # 终端 2，按实机部署流程启动 C++ 控制器
 cd ~/sdk_demo
 ./startup.sh
+```
+
+若手柄节点使用指定的 `ROS_DOMAIN_ID`、`RMW_IMPLEMENTATION` 或 `CYCLONEDDS_URI`，
+请在终端 1 启动 Python 前设置相匹配的值。终端 2 的环境不会传递到终端 1。
+仅当手柄节点也使用本机回环配置时，才在 MM 目录中使用以下设置，再运行手柄检查。
+
+```bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export CYCLONEDDS_URI="file://$(realpath ../../config/cyclonedds.xml)"
 ```
 
 `jakaminimimic_superzmq` 使用 320k nocompiled，按原有流程在 IDLE 下通过
@@ -61,9 +77,9 @@ MM 输入为速度指令，输出为 27 个关节和基座位姿。指令速度�
 | 右摇杆左右 | 3 | 左移 0.30 / 右移 −0.30 m/s |
 | 左摇杆左右 | 0 | 左转 0.60 / 右转 −0.60 rad/s |
 
-每轴独立判断，绝对值大于 0.4 时才给速度。可用
-`./startup.sh --mm --ros-topic /joy --axes 1 3 0 --deadzone 0.4 --vx-levels -0.5 0 0.3`
-覆盖默认值。若方向需要翻转，按 `vx vy wz` 顺序设置 `--axis-signs`。
+每轴独立判断，绝对值大于 0.4 时才给速度。可在 Python 命令末尾添加
+`--vx-levels -0.5 0 0.3` 指定后退、停止、前进档位。
+若方向需要翻转，按 `vx vy wz` 顺序设置 `--axis-signs`。
 改参数后请先在同一条命令中加上 `--check-joy` 核对方向。
 
 **停机与断流** 先回中，确认停止后按原有流程退出 SuperMimic，再结束 MM。

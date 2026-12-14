@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # JKPI: self-contained runtime with robot-network CycloneDDS configuration.
 # Requires ROS 2 Humble and a running legged_waist_controller ROS node on the same DDS domain.
+# Never pass the retired publisher command through to the hardware controller.
+if [[ "${1:-}" == "--mm" ]]; then
+    echo "[jkpi_startup] This script starts hardware control only. Run the Python publisher separately." >&2
+    exit 2
+fi
+
 set +e
 set +u
 
@@ -8,16 +14,6 @@ export RMW_IMPLEMENTATION="rmw_cyclonedds_cpp"
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 export ROS_LOCALHOST_ONLY=0
 export PYTHONUNBUFFERED="${PYTHONUNBUFFERED:-1}"
-
-# The publisher and controller share DDS discovery, but generate separate XML
-# files so that starting one cannot rewrite the other's runtime configuration.
-_mm_only=0
-if [[ "${1:-}" == "--mm" ]]; then
-    _mm_only=1
-    shift
-    cd -- "$(dirname -- "${BASH_SOURCE[0]}")" || exit 1
-    CYCLONEDDS_RUNTIME_XML="${CYCLONEDDS_RUNTIME_XML:-/tmp/jkpi_mm_cyclonedds_runtime_${ROS_DOMAIN_ID}.xml}"
-fi
 
 CYCLONEDDS_XML="./config/cyclonedds.xml"
 CYCLONEDDS_ENV_FILE="${CYCLONEDDS_ENV_FILE:-/opt/cyclonedds/cyclonedds_env.sh}"
@@ -110,13 +106,6 @@ if [ -f /opt/ros/humble/setup.bash ]; then
     if ! source /opt/ros/humble/setup.bash; then
         echo "[jkpi_startup] WARNING: Failed to source /opt/ros/humble/setup.bash" >&2
     fi
-fi
-
-if [[ "$_mm_only" == 1 ]]; then
-    # Keep the ROS library path for rclpy. Never fall through to hardware control.
-    export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-    exec /usr/bin/python3 ./scripts/mm_joystick/mm_joystick_pub.py "$@"
-    exit 1
 fi
 
 # Resolve bundled legged_waist/voice_player rosidl typesupport from JKPI_PREFIX/lib first.

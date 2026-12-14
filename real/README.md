@@ -8,7 +8,7 @@ as the simulator. Package the model under `config/policy_mimic/`. Targets use
 remain in the real YAML. The [residual 160k deployment notes](docs/residual_160k_deployment.zh-CN.md)
 describe the earlier model.
 
-For onboard motion matching, deploy the updated `startup.sh` together with
+For onboard motion matching, run the Python publisher directly from
 [`scripts/mm_joystick/`](scripts/mm_joystick/README.md). MM reads the existing
 `/joy` topic and publishes at 50 Hz on `tcp://127.0.0.1:28701`. To use an external
 publisher such as Pico, stop onboard MM and change
@@ -108,25 +108,31 @@ Continue only after `jkpi-kpideploy.service` is shown as `inactive (dead)`.
 
 ### Step 4: Start sdk_demo
 
-Install the MM dependencies on the robot and verify the updated launcher is
-present. See the [onboard MM guide](scripts/mm_joystick/README.md).
-Before starting C++, run `./startup.sh --mm --check-joy` and exit the check
-with Ctrl+C. Center the sticks. Use two terminals on the robot.
+Install the dependencies in the [onboard MM guide](scripts/mm_joystick/README.md).
+Use two terminals on the robot. For the first check, append `--check-joy` to
+the Python command below, verify the directions and exit with Ctrl+C.
+Center the sticks and run the commands as shown.
 
 ```bash
-# Terminal 1, wait for Joy online and the 50 Hz publisher message
-cd ~/sdk_demo
-./startup.sh --mm
+# Terminal 1, use the ROS 2 environment that receives /joy
+cd ~/sdk_demo/scripts/mm_joystick
+source /opt/ros/humble/setup.bash
+OPENBLAS_NUM_THREADS=1 python3 mm_joystick_pub.py \
+    --db mm_db_v5.npz --input ros2 --ros-topic /joy \
+    --axes 1 3 0 --deadzone 0.4
+```
 
-# Terminal 2, start the hardware controller
+```bash
+# Terminal 2, start the hardware controller after Joy online and the 50 Hz message
 cd ~/sdk_demo
 ./startup.sh
 ```
 
-Both processes use CycloneDDS and default to `ROS_DOMAIN_ID=0`. They use
+`startup.sh` starts only the C++ controller. It defaults to `ROS_DOMAIN_ID=0` and uses
 `/opt/cyclonedds/cyclonedds_env.sh` when available, falling back to the local
-loopback configuration in `config/cyclonedds.xml`. Leave SuperMimic before
-stopping MM. The legacy buffer retains the last frame on stream loss.
+loopback configuration in `config/cyclonedds.xml`. MM inherits the ROS domain and
+DDS settings of terminal 1. Match these to the joystick node. Leave SuperMimic
+before stopping MM. The legacy buffer retains the last frame on stream loss.
 
 Do not enable the robot until joint feedback, EtherCAT operational state, IMU
 data, joint ordering, limits, and emergency-stop behavior have been verified.
