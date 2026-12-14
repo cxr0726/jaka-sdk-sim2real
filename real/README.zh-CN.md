@@ -2,10 +2,15 @@
 
 [English](README.md)
 
-2026-11-11：SuperMimic默认模型为 `ckpt_0160000_bones_residual.onnx`。
-该发布版本保留旧脚踝正解、原错误处理和旧motion buffer，不包含11月10日的脚踝优化。
-参考skip已嵌入ONNX，部署端不再加参考角；机器人参数继续由YAML提供。
-协议、参数、验证和构建说明见[Residual160k部署](docs/residual_160k_deployment.zh-CN.md)。
+SuperMimic 默认使用与仿真相同的 `ckpt_0320000_bones_official_ema_drv4_clean_delay20_nocompiled.onnx`。
+打包时请将模型放在 `config/policy_mimic/` 下。目标角为 `q0 + action_scale * output`，
+无需叠加参考角。实机增益和限位仍由实机 YAML 提供。
+旧模型的验证记录见 [Residual 160k 部署](docs/residual_160k_deployment.zh-CN.md)。
+
+机器人本机运行 Motion Matching 时，请一同上传新版 `startup.sh` 和
+[`scripts/mm_joystick/`](scripts/mm_joystick/README.md)。MM 订阅已有的 `/joy`，
+以 50 Hz 向本机 `tcp://127.0.0.1:28701` 发布动作。若改用外部 Pico 等发布端，
+请停止本机 MM，将 `jakaminimimic_superzmq.zmq_connect` 改为外部发布端地址。
 
 `kpi_deploy_real` 用于在腿腰式机器人上运行运动策略和有限状态机（FSM）。
 硬件通信由随附的 `legged_waist_robot_intf` 库所提供的
@@ -23,8 +28,8 @@ Khan SuperMimic 的 YAML 参数来源、LB+B 进入/退出、时间缓冲及离�
 
 ### 第一步：编译工程
 
-本项目是一个 ROS 2 `ament_cmake` 软件包，目标平台为 ROS 2 Humble。在
-`real` 目录下执行：
+在完整仓库的 `real` 目录下编译。构建需要 ROS 2 Humble、机器人 SDK 依赖和
+仓库中的 `../common/vla` 源码。编译完成后，机器人只需下列部署文件。
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -40,14 +45,13 @@ cmake --build build -j
 
 ### 第二步：整理并上传部署文件
 
-将可执行文件、`config`、`runtime_lib` 和 `startup.sh` 放到同一个
-`sdk_demo` 文件夹中：
+使用干净的检出目录和空的 `deploy/sdk_demo` 目录。
 
 ```bash
-rm -rf deploy/sdk_demo
-mkdir -p deploy/sdk_demo
+mkdir -p deploy/sdk_demo/scripts
 cp build/KpiDeployReal startup.sh deploy/sdk_demo/
-cp -r config runtime_lib deploy/sdk_demo/
+cp -a config runtime_lib deploy/sdk_demo/
+cp -a scripts/mm_joystick deploy/sdk_demo/scripts/
 chmod +x deploy/sdk_demo/KpiDeployReal deploy/sdk_demo/startup.sh
 ```
 
@@ -58,6 +62,7 @@ deploy/sdk_demo/
 ├── KpiDeployReal
 ├── config/
 ├── runtime_lib/
+├── scripts/mm_joystick/
 └── startup.sh
 ```
 
@@ -90,22 +95,23 @@ sudo systemctl restart jkkhan-ros2.service
 
 ### 第四步：启动 sdk_demo
 
-进入控制器主目录中的工程文件夹，通过 `startup.sh` 启动：
+首次运行请先按 [MM 说明](scripts/mm_joystick/README.md) 安装依赖，确认新版脚本已上传。
+两个终端都在机器人上运行。在启动 C++ 前，先用 `./startup.sh --mm --check-joy`
+检查摇杆并按 Ctrl+C 结束检查。保持摇杆回中。
 
 ```bash
+# 终端 1，启动 MM，等待 Joy online 和 50 Hz 发布提示
+cd ~/sdk_demo
+./startup.sh --mm
+
+# 终端 2，启动实机 C++ 控制器
 cd ~/sdk_demo
 ./startup.sh
 ```
 
-`startup.sh` 会选择 Fast DDS、加载 `config/fastdds.xml`，然后启动
-`KpiDeployReal`。机器人控制器及其 ROS 接口必须已启动，并且可在同一 ROS 域中被发现。
-
-`ROS_LOCALHOST_ONLY` 默认为 `1`。如果需要与另一台主机通信，请将其设为 `0`，并按需
-指定 ROS 域：
-
-```bash
-ROS_LOCALHOST_ONLY=0 ROS_DOMAIN_ID=<domain> ./startup.sh
-```
+两个进程都使用 CycloneDDS，默认 `ROS_DOMAIN_ID=0`。优先使用机器人系统的
+`/opt/cyclonedds/cyclonedds_env.sh`，失败时回退到仅使用本机回环接口的
+`config/cyclonedds.xml`。离开 SuperMimic 后再停止 MM，断流时旧缓冲会保持末帧。
 
 在确认关节反馈、EtherCAT 运行状态、IMU 数据、关节顺序、限位和急停行为均正确之前，
 请勿使能机器人。

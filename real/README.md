@@ -2,10 +2,17 @@
 
 [简体中文](README.zh-CN.md)
 
-2026-11-11: SuperMimic now selects `ckpt_0160000_bones_residual.onnx`.
-This real release retains the legacy ankle solver, error handling and motion
-buffer. Reference skip is embedded in ONNX; control parameters remain YAML-owned.
-See the [residual160k deployment notes](docs/residual_160k_deployment.zh-CN.md).
+SuperMimic defaults to the same `ckpt_0320000_bones_official_ema_drv4_clean_delay20_nocompiled.onnx`
+as the simulator. Package the model under `config/policy_mimic/`. Targets use
+`q0 + action_scale * output` without a reference skip. Hardware gains and limits
+remain in the real YAML. The [residual 160k deployment notes](docs/residual_160k_deployment.zh-CN.md)
+describe the earlier model.
+
+For onboard motion matching, deploy the updated `startup.sh` together with
+[`scripts/mm_joystick/`](scripts/mm_joystick/README.md). MM reads the existing
+`/joy` topic and publishes at 50 Hz on `tcp://127.0.0.1:28701`. To use an external
+publisher such as Pico, stop onboard MM and change
+`jakaminimimic_superzmq.zmq_connect` to the external publisher's address.
 
 Khan SuperMimic real deployment uses YAML-owned joint parameters and hardware
 gains. See the [migration and validation notes](docs/supermimic_deployment.zh-CN.md)
@@ -26,8 +33,9 @@ environment.
 
 ### Step 1: Build the project
 
-The project is a ROS 2 `ament_cmake` package and targets ROS 2 Humble. Run the
-following commands from the `real` directory:
+Build in the `real` directory of the full checkout with ROS 2 Humble and the
+robot SDK dependencies. The build uses `../common/vla` sources. Only the files
+listed in step 2 are needed on the robot at runtime.
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -44,14 +52,13 @@ The executable is `build/KpiDeployReal`. The build consumes:
 
 ### Step 2: Prepare and upload the deployment files
 
-Place the executable, `config`, `runtime_lib`, and `startup.sh` together in an
-`sdk_demo` directory:
+Use a clean checkout and an empty `deploy/sdk_demo` directory.
 
 ```bash
-rm -rf deploy/sdk_demo
-mkdir -p deploy/sdk_demo
+mkdir -p deploy/sdk_demo/scripts
 cp build/KpiDeployReal startup.sh deploy/sdk_demo/
-cp -r config runtime_lib deploy/sdk_demo/
+cp -a config runtime_lib deploy/sdk_demo/
+cp -a scripts/mm_joystick deploy/sdk_demo/scripts/
 chmod +x deploy/sdk_demo/KpiDeployReal deploy/sdk_demo/startup.sh
 ```
 
@@ -62,6 +69,7 @@ deploy/sdk_demo/
 ├── KpiDeployReal
 ├── config/
 ├── runtime_lib/
+├── scripts/mm_joystick/
 └── startup.sh
 ```
 
@@ -100,24 +108,25 @@ Continue only after `jkpi-kpideploy.service` is shown as `inactive (dead)`.
 
 ### Step 4: Start sdk_demo
 
-Enter the project directory under the controller's home directory and start it
-with `startup.sh`:
+Install the MM dependencies on the robot and verify the updated launcher is
+present. See the [onboard MM guide](scripts/mm_joystick/README.md).
+Before starting C++, run `./startup.sh --mm --check-joy` and exit the check
+with Ctrl+C. Center the sticks. Use two terminals on the robot.
 
 ```bash
+# Terminal 1, wait for Joy online and the 50 Hz publisher message
+cd ~/sdk_demo
+./startup.sh --mm
+
+# Terminal 2, start the hardware controller
 cd ~/sdk_demo
 ./startup.sh
 ```
 
-`startup.sh` selects Fast DDS, loads `config/fastdds.xml`, and starts
-`KpiDeployReal`. The robot controller and its ROS interfaces must already be
-running and discoverable on the same ROS domain.
-
-By default, `ROS_LOCALHOST_ONLY=1`. Set it to `0` when communication with
-another host is required, and specify the ROS domain as needed:
-
-```bash
-ROS_LOCALHOST_ONLY=0 ROS_DOMAIN_ID=<domain> ./startup.sh
-```
+Both processes use CycloneDDS and default to `ROS_DOMAIN_ID=0`. They use
+`/opt/cyclonedds/cyclonedds_env.sh` when available, falling back to the local
+loopback configuration in `config/cyclonedds.xml`. Leave SuperMimic before
+stopping MM. The legacy buffer retains the last frame on stream loss.
 
 Do not enable the robot until joint feedback, EtherCAT operational state, IMU
 data, joint ordering, limits, and emergency-stop behavior have been verified.
