@@ -26,7 +26,7 @@ joystick / keyboard ──► discrete (vx, vy, wz) ──► motion matching (5
 | `mm_pack_clips.py` | Packs many clip NPZs into one compact NPZ (joints + base pose only) |
 | `mm_build_db.py` | Builds the MM database from NPZ clips: glitch/style filters, ground fix, mirroring, simulation bone, 27-D features, search set, coverage report |
 | `mm_controller.py` | `MotionMatchingController`: trajectory prediction, search, inertialization, root integration, stop latch, upper body, ground guard |
-| `mm_joystick_pub.py` | Live publisher (keyboard / ROS `/joy` / ZMQ JSON axes / script) and offline recorder |
+| `mm_joystick_pub.py` | Live publisher (keyboard / ROS 2 `/joy` / ROS 1 / ZMQ JSON axes / script) and offline recorder |
 | `mm_eval.py` | Offline metrics: achieved velocity per command, steps/s, foot skating, joint velocity and acceleration, plot |
 | `mm_closed_loop_check.py` | Python MuJoCo sanity check: MM → ONNX tracker → PD, using the same observation layout as the C++ FSM (`--timing`, `--video`) |
 | `mm_cpp_log_report.py` | Analyses a real C++ `KpiMujocoSimDemo` run (sim CSV + policy diagnostics JSONL + publisher recording): velocity and steps/s per command (reference vs robot), tracking error, falls, MM timing; writes a plot and a follow-camera MP4 |
@@ -126,9 +126,41 @@ python mm_joystick_pub.py --db mm_db_v5.npz --upper-pose my_arms.yaml   # e.g. {
 
 The `natural` preset is `shoulder_pitch 0, shoulder_roll −1.50, shoulder_yaw 0, elbow 0.40, wrist_roll 0, wrist_yaw 0.3` (same for left and right), with waist and neck at 0. Values outside the joint limits are clipped with a warning. The final pose is printed at startup.
 
+### ROS 2 gamepad with the FSMLOCO layout
+
+Use ROS 2 Humble with `rclpy`. If your gamepad already publishes `/joy`, start at terminal 2. For a local gamepad, `joy_linux` can publish the normalized axes. Set the driver deadzone to zero so the MM publisher applies the 0.4 cutoff. Autorepeat keeps a held command fresh.
+
+For an installation with only the C++ ROS 2 dependencies, install `ros-humble-rclpy`, `ros-humble-joy-linux`, and `ros-humble-ros2run`.
+
+```bash
+# Terminal 1, start the gamepad driver
+source /opt/ros/humble/setup.bash
+ros2 run joy_linux joy_linux_node --ros-args -p dev:=/dev/input/js0 \
+    -p deadzone:=0.0 -p autorepeat_rate:=20.0
+
+# Terminal 2, start the MM publisher first
+source /opt/ros/humble/setup.bash
+cd sim/demo/scripts/mm_joystick
+OPENBLAS_NUM_THREADS=1 python3 mm_joystick_pub.py --db mm_db_v5.npz --input ros2
+
+# Terminal 3, start the C++ simulation controller
+cd sim/demo
+./scripts/run_demo.sh --viewer --realtime --duration 0 --mode jakaminimimic_superzmq
+```
+
+The default mapping `--axes 1 3 0` follows FSMLOCO for `vx, vy, wz`. Each axis is quantized independently.
+
+| Axis | Command | Default levels outside the deadzone |
+|---|---|---|
+| Left stick vertical (1) | Forward/backward | `±0.5 m/s` |
+| Right stick horizontal (3) | Strafe left/right | `±0.3 m/s` |
+| Left stick horizontal (0) | Turn left/right | `±0.6 rad/s` |
+
+An axis commands zero at or below 0.4 of full travel in either direction. It selects the corresponding discrete speed above that threshold. A centered stick requests the usual MM stop transition. After 0.5 s without a new `/joy` sample, all three commands go to zero. Use `--deadzone`, `--axes`, and `--axis-signs` to adjust the threshold, indices, and signs. Use `--ros-topic` to select an existing gamepad topic.
+
 ### Other inputs
 
-- `--input ros`: subscribes to `sensor_msgs/Joy` on `--ros-topic /joy`. `--axes 1 0 3` selects the axes for vx, vy and wz, and `--axis-signs` flips directions. Analog values are quantized to the discrete levels with `--deadzone 0.25`.
+- `--input ros`: ROS 1 through `rospy`, with axis defaults `1 0 3` and deadzone `0.25`.
 - `--input zmq-joy`: SUB on `--zmq-joy tcp://127.0.0.1:28710`, expecting JSON `{"axes": [...]}`. Use it to forward the PICO thumbsticks. The existing `PicoControllerStateMessage` only carries the A/B/X/Y buttons, so a small forwarder in the Pico pipeline has to send the stick axes.
 - `--upper-sub tcp://127.0.0.1:28702`: overrides waist, arms and neck (wire joints 12..26) from a second SuperMimic stream, e.g. `pico_pub_copy.py --bind tcp://*:28702`. Legs come from MM and the upper body from VR teleop (PGMT style).
 

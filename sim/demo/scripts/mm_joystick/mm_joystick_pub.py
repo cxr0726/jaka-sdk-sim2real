@@ -11,9 +11,9 @@ Live, keyboard (w/s: forward level, a/d: lateral, q/e: turn, space: stop)::
 
     python mm_joystick_pub.py --db mm_db_walk.npz --input keyboard
 
-Live, ROS sensor_msgs/Joy on /joy (axes are quantized to the discrete levels)::
+Live, ROS 2 sensor_msgs/Joy on /joy (FSMLOCO axis mapping, 0.4 deadzone)::
 
-    python mm_joystick_pub.py --db mm_db_walk.npz --input ros
+    python mm_joystick_pub.py --db mm_db_v5.npz --input ros2
 
 Fixed upper-body pose (default preset ``natural``: arms down, shoulder yaw 0), single-joint overrides::
 
@@ -52,15 +52,17 @@ WIRE_BODIES = 28  # SuperMimic wire format: 28 body slots, only slot 0 (base_lin
 
 def quantize_axis(a: float, levels: Sequence[float], deadzone: float) -> float:
     """Map an analog axis in [-1, 1] to one of the discrete levels (0 must be a level)."""
+    if not math.isfinite(a):
+        return 0.0
+    mag = min(abs(a), 1.0)
+    if mag <= deadzone:
+        return 0.0
     pos = sorted(v for v in levels if v > 0)
     neg = sorted((v for v in levels if v < 0), reverse=True)  # -0.3, -0.6, ...
-    mag = abs(a)
-    if mag < deadzone:
-        return 0.0
     bins = pos if a > 0 else neg
     if not bins:
         return 0.0
-    k = min(len(bins) - 1, int((mag - deadzone) / max(1e-6, 1.0 - deadzone) * len(bins)))
+    k = min(len(bins) - 1, int((mag - deadzone) / (1.0 - deadzone) * len(bins)))
     return float(bins[k])
 
 
@@ -125,21 +127,24 @@ class AxesSource:
 
     def __init__(self, levels: List[List[float]], axes: Sequence[int], signs: Sequence[float], deadzone: float):
         self.levels, self.axes, self.signs, self.deadzone = levels, list(axes), list(signs), deadzone
-        self._axes_values: List[float] = []
-        self._stamp = 0.0
+        self._sample: Tuple[float, Tuple[float, ...]] = (0.0, ())
         self.quit = False
 
     def _update(self, values: Sequence[float]) -> None:
-        self._axes_values = list(values)
-        self._stamp = time.monotonic()
+        try:
+            axes = tuple(float(value) for value in values)
+        except (TypeError, ValueError, OverflowError):
+            axes = ()
+        self._sample = time.monotonic(), axes
 
     def command(self) -> np.ndarray:
-        if time.monotonic() - self._stamp > 0.5:  # stale input -> stop
+        stamp, axes = self._sample
+        if time.monotonic() - stamp >= 0.5:
             return np.zeros(3)
         out = np.zeros(3)
         for k in range(3):
             i = self.axes[k]
-            a = self._axes_values[i] * self.signs[k] if 0 <= i < len(self._axes_values) else 0.0
+            a = axes[i] * self.signs[k] if 0 <= i < len(axes) else 0.0
             out[k] = quantize_axis(a, self.levels[k], self.deadzone)
         return out
 
@@ -152,6 +157,45 @@ class RosJoySource(AxesSource):
         if not rospy.core.is_initialized():
             rospy.init_node("mm_joystick_pub", anonymous=True, disable_signals=True)
         rospy.Subscriber(topic, Joy, lambda m: self._update(m.axes), queue_size=1)
+
+
+class Ros2JoySource(AxesSource):
+    """Read the same ROS 2 Joy stream as the C++ simulator's LOCO mode."""
+
+    def __init__(self, topic: str, levels: List[List[float]], axes: Sequence[int],
+                 signs: Sequence[float], deadzone: float):
+        try:
+            import rclpy
+            from rclpy.context import Context
+            from rclpy.executors import SingleThreadedExecutor
+            from rclpy.qos import QoSProfile, ReliabilityPolicy
+            from sensor_msgs.msg import Joy
+        except ImportError as exc:
+            raise SystemExit("--input ros2 requires rclpy and sensor_msgs. Source ROS 2 Humble "
+                             "and run with its Python interpreter.") from exc
+
+        # Match the float32 Joy.axes representation at the exact deadzone boundary.
+        super().__init__(levels, axes, signs, float(np.float32(deadzone)))
+        self._context = Context()
+        rclpy.init(args=[], context=self._context)
+        self._node = rclpy.create_node("mm_joystick_pub", context=self._context)
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self._node.create_subscription(Joy, topic, self._on_joy, qos)
+        self._executor = SingleThreadedExecutor(context=self._context)
+        self._executor.add_node(self._node)
+        print(f"[mm] ROS 2 Joy {topic}: axes vx/vy/wz={list(axes)}, deadzone={deadzone:g}", flush=True)
+
+    def _on_joy(self, msg) -> None:
+        self._update(msg.axes)
+
+    def command(self) -> np.ndarray:
+        self._executor.spin_once(timeout_sec=0.0)
+        return super().command()
+
+    def close(self) -> None:
+        self._executor.shutdown()
+        self._node.destroy_node()
+        self._context.try_shutdown()
 
 
 class ZmqJoySource(AxesSource):
@@ -245,13 +289,14 @@ class UpperBodySubscriber:
 def build_argparser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", type=Path, required=True, help="Database from mm_build_db.py")
-    ap.add_argument("--input", choices=("keyboard", "ros", "zmq-joy", "script"), default="keyboard")
+    ap.add_argument("--input", choices=("keyboard", "ros2", "ros", "zmq-joy", "script"), default="keyboard",
+                    help="input source ('ros' is ROS 1)")
     ap.add_argument("--script", default="", help="vx,vy,wz,duration; ... (implies --input script)")
     ap.add_argument("--ros-topic", default="/joy")
     ap.add_argument("--zmq-joy", default="tcp://127.0.0.1:28710", help="JSON {'axes': [...]} endpoint")
-    ap.add_argument("--axes", type=int, nargs=3, default=(1, 0, 3), help="axis index for vx vy wz")
+    ap.add_argument("--axes", type=int, nargs=3, help="axis index for vx vy wz (ROS 2: 1 3 0; ROS 1/ZMQ: 1 0 3)")
     ap.add_argument("--axis-signs", type=float, nargs=3, default=(1.0, 1.0, 1.0))
-    ap.add_argument("--deadzone", type=float, default=0.25)
+    ap.add_argument("--deadzone", type=float, help="absolute axis cutoff (ROS 2: 0.4; ROS 1/ZMQ: 0.25)")
     ap.add_argument("--vx-levels", type=float, nargs="+", default=(-0.5, 0.0, 0.5))
     ap.add_argument("--vy-levels", type=float, nargs="+", default=(-0.3, 0.0, 0.3))
     ap.add_argument("--wz-levels", type=float, nargs="+", default=(-0.6, 0.0, 0.6))
@@ -285,11 +330,17 @@ def build_argparser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    args = build_argparser().parse_args(argv)
+    parser = build_argparser()
+    args = parser.parse_args(argv)
     if args.script:
         args.input = "script"
     if args.offline and args.input != "script":
         raise SystemExit("--offline requires --script")
+    ros2_input = args.input == "ros2"
+    axes = args.axes if args.axes is not None else ((1, 3, 0) if ros2_input else (1, 0, 3))
+    deadzone = args.deadzone if args.deadzone is not None else (0.4 if ros2_input else 0.25)
+    if not 0.0 <= deadzone <= 1.0:
+        parser.error("--deadzone must be between 0 and 1")
     db = MotionDatabase(args.db)
     hz = args.hz or db.fps
     if abs(hz - db.fps) > 1e-6:
@@ -312,33 +363,34 @@ def main(argv=None) -> int:
 
     if args.input == "keyboard":
         src = KeyboardSource(levels)
+    elif args.input == "ros2":
+        src = Ros2JoySource(args.ros_topic, levels, axes, args.axis_signs, deadzone)
     elif args.input == "ros":
-        src = RosJoySource(args.ros_topic, levels, args.axes, args.axis_signs, args.deadzone)
+        src = RosJoySource(args.ros_topic, levels, axes, args.axis_signs, deadzone)
     elif args.input == "zmq-joy":
-        src = ZmqJoySource(args.zmq_joy, levels, args.axes, args.axis_signs, args.deadzone)
+        src = ZmqJoySource(args.zmq_joy, levels, axes, args.axis_signs, deadzone)
     else:
         src = ScriptSource(args.script)
 
-    upper = UpperBodySubscriber(args.upper_sub) if args.upper_sub else None
     sock = None
-    if not args.offline:
-        import zmq
-        sock = zmq.Context.instance().socket(zmq.PUB)
-        sock.setsockopt(zmq.LINGER, 0)
-        sock.setsockopt(zmq.SNDHWM, 1)
-        sock.setsockopt(zmq.CONFLATE, 1)
-        sock.bind(args.bind)
-        print(f"[mm] publishing on {args.bind} at {hz:g} Hz", flush=True)
-        time.sleep(0.25)
-
     rec = {k: [] for k in ("joint_pos", "base_pos", "base_quat", "cmd", "frame", "root_pos", "root_yaw",
                            "stopped", "step_ms", "wall_ns", "mono_ns")}
     stream_id = uuid.uuid4().hex
     clock_id = "mm-monotonic:" + stream_id
     period_ns = int(round(1e9 / hz))
-    next_ns = time.monotonic_ns()
     seq = 0
     try:
+        upper = UpperBodySubscriber(args.upper_sub) if args.upper_sub else None
+        if not args.offline:
+            import zmq
+            sock = zmq.Context.instance().socket(zmq.PUB)
+            sock.setsockopt(zmq.LINGER, 0)
+            sock.setsockopt(zmq.SNDHWM, 1)
+            sock.setsockopt(zmq.CONFLATE, 1)
+            sock.bind(args.bind)
+            print(f"[mm] publishing on {args.bind} at {hz:g} Hz", flush=True)
+            time.sleep(0.25)
+        next_ns = time.monotonic_ns()
         while not src.quit:
             if not args.offline:
                 rem = next_ns - time.monotonic_ns()
@@ -379,6 +431,8 @@ def main(argv=None) -> int:
             src.quit = True
         if sock is not None:
             sock.close(0)
+        if isinstance(src, Ros2JoySource):
+            src.close()
 
     if args.record is not None and rec["joint_pos"]:
         T = len(rec["joint_pos"])

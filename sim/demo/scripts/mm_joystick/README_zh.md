@@ -21,7 +21,7 @@
 | `mm_pack_clips.py` | 将大量 clip NPZ 打包成一个紧凑 NPZ（仅关节 + base 位姿） |
 | `mm_build_db.py` | 从 NPZ clip 构建 MM 数据库：异常/风格过滤、接地修正、镜像、simulation bone、27 维特征、检索集合、覆盖率报告 |
 | `mm_controller.py` | `MotionMatchingController`：轨迹预测、检索、惯性化、根节点积分、停止锁存、上肢、防穿地 |
-| `mm_joystick_pub.py` | 在线发布器（键盘 / ROS `/joy` / ZMQ JSON 轴 / 脚本）及离线录制 |
+| `mm_joystick_pub.py` | 在线发布器（键盘 / ROS 2 `/joy` / ROS 1 / ZMQ JSON 轴 / 脚本）及离线录制 |
 | `mm_eval.py` | 离线指标：各指令段实际速度、步频、脚滑、关节速度/加速度，可出图 |
 | `mm_closed_loop_check.py` | Python MuJoCo 闭环自检：MM → ONNX tracker → PD，观测构造与 C++ FSM 一致（`--timing`、`--video`） |
 | `mm_cpp_log_report.py` | 分析真实 C++ `KpiMujocoSimDemo` 运行（仿真 CSV + 策略诊断 JSONL + 发布器录制）：各指令段速度、步频（参考 vs 机器人）、跟踪误差、摔倒、MM 耗时，输出曲线图和跟随相机 MP4 |
@@ -112,9 +112,41 @@ python mm_joystick_pub.py --db mm_db_v5.npz --upper-pose my_arms.yaml   # 例：
 
 `natural` 预设：`shoulder_pitch 0, shoulder_roll −1.50, shoulder_yaw 0, elbow 0.40, wrist_roll 0, wrist_yaw 0.3`（左右相同），腰与颈为 0。超出关节限位的值会被裁剪并告警。启动时会打印最终使用的上肢姿态。
 
+### 使用 FSMLOCO 的 ROS 2 遥控器
+
+使用 ROS 2 Humble 的 `rclpy`。如果遥控器已经在发布 `/joy`，从终端 2 开始。USB 或蓝牙手柄可以用 `joy_linux` 发布，设置驱动死区为 0，让 MM 按归一化轴幅度统一判断 0.4 死区。驱动以 20 Hz 重发保持中的轴值。
+
+在仅安装了 C++ ROS 2 依赖的机器上，先安装 `ros-humble-rclpy`、`ros-humble-joy-linux` 和 `ros-humble-ros2run`。
+
+```bash
+# 终端 1，启动手柄驱动
+source /opt/ros/humble/setup.bash
+ros2 run joy_linux joy_linux_node --ros-args -p dev:=/dev/input/js0 \
+    -p deadzone:=0.0 -p autorepeat_rate:=20.0
+
+# 终端 2，先启动 MM 发布器
+source /opt/ros/humble/setup.bash
+cd sim/demo/scripts/mm_joystick
+OPENBLAS_NUM_THREADS=1 python3 mm_joystick_pub.py --db mm_db_v5.npz --input ros2
+
+# 终端 3，启动 C++ 仿真控制端
+cd sim/demo
+./scripts/run_demo.sh --viewer --realtime --duration 0 --mode jakaminimimic_superzmq
+```
+
+默认沿用 FSMLOCO 的 `--axes 1 3 0`，依次对应 `vx, vy, wz`。三个轴各自独立量化。
+
+| 轴 | 动作 | 超出死区后的默认档位 |
+|---|---|---|
+| 左摇杆上下（轴 1） | 前进 / 后退 | `±0.5 m/s` |
+| 右摇杆左右（轴 3） | 左 / 右横移 | `±0.3 m/s` |
+| 左摇杆左右（轴 0） | 左 / 右转向 | `±0.6 rad/s` |
+
+轴的绝对值 **大于 0.4** 才给对应方向赋速度，**小于或等于 0.4** 时该方向指令清零。松杆后 MM 按原有过渡进入停止参考。连续 0.5 秒收不到新的 `/joy` 样本时，三个方向的指令一起清零。用 `--deadzone`、`--axes` 和 `--axis-signs` 调整门槛、轴编号和方向。也可以用 `--ros-topic` 订阅已有的手柄话题。
+
 ### 其他输入方式
 
-- `--input ros`：订阅 `--ros-topic /joy` 上的 `sensor_msgs/Joy`。`--axes 1 0 3` 指定驱动 vx、vy、wz 的轴，`--axis-signs` 用于翻转方向。模拟量按 `--deadzone 0.25` 量化到离散档位。
+- `--input ros`：ROS 1 `rospy` 输入，默认轴 `1 0 3`，死区 `0.25`。
 - `--input zmq-joy`：在 `--zmq-joy tcp://127.0.0.1:28710` 上开 SUB，接收 JSON `{"axes": [...]}`，用于转发 PICO 摇杆。现有 `PicoControllerStateMessage` 只包含 A/B/X/Y 按键，因此需要在 Pico 链路中加一个小的转发程序来发送摇杆轴。
 - `--upper-sub tcp://127.0.0.1:28702`：用另一路 SuperMimic 流（例如 `pico_pub_copy.py --bind tcp://*:28702`）覆盖腰、手臂、颈部（wire 关节 12..26）。腿来自 MM，上肢来自 VR 遥操作（PGMT 方式）。
 
